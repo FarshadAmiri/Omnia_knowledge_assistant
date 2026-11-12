@@ -1,12 +1,12 @@
-# NEXUS — Agentic Knowledge Intelligence Platform
+# OMNIA — Agentic Knowledge Intelligence Platform
 
-A production-oriented, multi-tenant **RAG + agentic research platform**. Upload documents into
+*(formerly NEXUS — renamed; containers/paths keep the internal `nexus` project name)*
+
+A production-oriented, multi-tenant **RAG + agentic research platform**: upload documents into
 knowledge bases, then chat through a LangGraph-orchestrated agent that retrieves from your
-collections (query expansion, RAG fusion, reranking, semantic caching), searches the web when
-needed, asks clarifying questions when a request is ambiguous, and remembers durable facts across
-conversations. Every answer carries a fully inspectable **Execution Trace**.
-
-![status](https://img.shields.io/badge/status-working%20MVP-blue) ![stack](https://img.shields.io/badge/stack-FastAPI%20·%20LangGraph%20·%20Next.js%20·%20Rust-6366f1)
+collections (query expansion, RAG fusion, reranking, semantic caching), searches the web with
+keyword-driven loops, asks clarifying questions when a request is ambiguous, remembers durable
+facts across conversations, and shows a **full Execution Trace** for every answer.
 
 ---
 
@@ -17,217 +17,285 @@ cp .env.example .env        # set SECRET_KEY, INTERNAL_SECRET, LLM_*, EMBEDDING_
 docker compose up -d --build
 docker compose exec api python -m scripts.seed
 ```
+
 Frontend: **http://localhost** · API docs: **http://localhost/api/docs** · RabbitMQ UI: **:15672**
 Observability (`--profile observability`): Grafana :3001 · Langfuse :3100 · Prometheus :9090
-Local model-free demo (`--profile demo`): adds a CPU embedding server (TEI).
+Model-free demo (`--profile demo`): local CPU embedding server (TEI).
 
 **Demo accounts**: `admin@nexus.dev` / `change-me-immediately` (platform admin) ·
 `alice@nexus.dev`, `bob@nexus.dev` / `demo-password-123`.
 
 **Models**: any OpenAI-compatible endpoint. Chat: vLLM etc. (`LLM_BASE_URL`, `LLM_MODEL`).
-Embeddings: **BAAI/bge-m3** recommended for multilingual (Persian ✓) — run TEI on your GPU box
-(command in `.env.example`). Reranker: `bge-reranker-v2-m3` (GPU) or `bge-reranker-base`.
-Break-glass admin: set `ADMIN_SETUP_TOKEN`, then `POST /api/v1/auth/setup-admin` (audited,
-rate-limited; leave empty to disable).
+Embeddings: **BAAI/bge-m3** recommended for multilingual (Persian ✓) via TEI on a GPU box
+(command in `.env.example`). Reranker: `bge-reranker-v2-m3` (GPU) / `bge-reranker-base`.
+Break-glass admin: `ADMIN_SETUP_TOKEN` env + `POST /api/v1/auth/setup-admin` (audited, rate-limited).
 
 ---
 
-## 2. How a query flows (the short version)
+## 2. The query lifecycle (overview)
 
+```mermaid
+flowchart TB
+    Q([User question]) --> AUTH[AuthZ - authorized KBs resolved in PostgreSQL]
+    AUTH --> CACHE{Semantic cache hit?}
+    CACHE -->|yes| REPLAY[Stream cached answer + citations]
+    CACHE -->|no| CLS[Intent + complexity classification]
+    CLS --> HITL{HITL on AND ambiguous?}
+    HITL -->|yes| ASK[Pause - ask ONE clarifying question]
+    ASK --> CLS
+    HITL -->|no| PLAN[Plan + query expansion]
+    PLAN -->|chitchat| GEN
+    PLAN -->|rag| RET[Hybrid retrieval - expansion/fusion/rerank/pinned docs]
+    PLAN -->|web or hybrid| WEB[Iterative keyword web search]
+    PLAN -->|data_analysis| TOOLS[Calculator / spreadsheet / datetime]
+    RET --> CREW{Complex AND crew on?}
+    CREW -->|yes| CREWRUN[CrewAI deep-research crew]
+    CREWRUN --> EVAL
+    RET --> EVAL[Evaluate evidence sufficiency]
+    WEB --> EVAL
+    TOOLS --> EVAL
+    EVAL -->|insufficient AND budget left| RETRY[Refined query - retry]
+    RETRY --> RET
+    EVAL -->|sufficient or budget spent| GEN[Generate - streamed, numbered sources]
+    GEN --> VAL[Validate citations + confidence score]
+    VAL --> PERSIST([Persist message, citations, sources, usage, memories])
 ```
-AuthZ (PostgreSQL) → semantic cache check → classify (intent + complexity)
-  → [clarify if HITL enabled & ambiguous] → plan → route:
-       chitchat ──────────────► generate
-       rag ─► cache? ─► retrieve (expansion/fusion/rerank/pinned docs) ─► [crew] ─┐
-       web/hybrid ─► iterative web search (style-budgeted) ─────────────────────┤
-       data_analysis ─► tools ──────────────────────────────────────────────────┤
-  ─► evaluate evidence (insufficient? → one refined retry, budgeted)
-  ─► generate (streamed, numbered-source contract)
-  ─► validate citations (deterministic) ─► persist (message, citations, sources, usage)
+
+---
+
+## 3. Core components — algorithms
+
+### 3.1 Intent detection & routing
+
+A PydanticAI agent (temperature 0.1, structured output) classifies every query. If it fails or
+`dynamic_routing` is off, a deterministic fallback applies (KBs configured → `rag`, else
+`chitchat`) — the pipeline never blocks on the classifier.
+
+```mermaid
+flowchart TB
+    Q([Query]) --> R{Role context + KBs available?}
+    R -->|chitchat| C1[Direct answer - no retrieval]
+    R -->|rag| C2[Cache check -> retrieval pipeline]
+    R -->|web_research| C3[Keyword web loop only - answer cache skipped for freshness]
+    R -->|hybrid| C4[Retrieval + web loop, fused answer]
+    R -->|data_analysis| C5[Tools first - then generate]
+    C2 & C3 & C4 & C5 --> CX{Complexity}
+    CX -->|simple| S[Single retrieval step]
+    CX -->|moderate| M[Planning + up to max_iterations retries]
+    CX -->|complex| X[Planning + CrewAI crew + full retry loop]
 ```
-Every stage emits a versioned event → PostgreSQL (survives disconnects) + Redis (live WebSocket).
 
-### Intents & complexity — what the classifier detects and what it changes
+### 3.2 Query expansion & RAG fusion (one toggle drives all three)
 
-| Intent | Meaning | Workflow it triggers |
-|---|---|---|
-| `chitchat` | Greetings, small talk, meta questions | Direct generation, no retrieval |
-| `rag` | Answerable from the user's documents | Cache check → retrieval (expansion/fusion/rerank) → evidence loop → generate |
-| `web_research` | Needs current external info | Iterative web search (no answer cache — freshness) |
-| `hybrid` | Internal docs + current external info | Retrieval **and** web search, fused in one answer |
-| `data_analysis` | Computation over tabular data | Calculator/spreadsheet tools, then generate |
+The expansion agent **corrects domain-mismatched user terminology** — it decides the right
+vocabulary instead of copying user errors — and is role-aware (injects the user's
+responsibilities digest).
 
-| Complexity | Meaning | Effect |
-|---|---|---|
-| `simple` | One direct lookup | Single retrieval step, no planning |
-| `moderate` | Multi-part | Planning allowed; up to `max_iterations` evidence retries |
-| `complex` | Multi-document comparison / investigation | Planning + **CrewAI deep-research crew** (if enabled) + full retry loop |
+```mermaid
+flowchart TB
+    Q([User question]) --> LLM[Expansion agent - role-aware, temp 0.1]
+    LLM --> SQ[2-3 corrected sub-queries]
+    LLM --> KW[2-4 keywords for web search]
+    SQ --> P1[Parallel hybrid retrieval per sub-query]
+    subgraph "Each leg"
+        D[Dense HNSW cosine] --- SPS[Sparse BM25-style IDF]
+    end
+    P1 --> FUSE[Cross-query weighted RRF fusion<br/>score = Σ 1/(60 + rank)]
+    FUSE --> DEDUP[Dedupe] --> RR{Reranker on?}
+    RR -->|yes| RER[Cross-encoder re-score]
+    RR -->|no| THR
+    RER --> THR[Threshold + final_top_k]
+    KW -.->|web search on| WEBLOOP[Web keyword loop]
+```
 
-If classification fails or `dynamic_routing` is off, a deterministic fallback applies (KBs
-configured → `rag`, else `chitchat`) — the pipeline never blocks on the classifier. All utility
-agents (classify/plan/evaluate/clarify) run at temperature 0.1 for stable decisions.
+**RAG fusion toggle** = expansion ON + decomposition ON + per-sub-query retrieval + RRF fusion —
+one switch, enforced in the backend validator.
 
-### Response style → effort budgets
+### 3.3 Iterative web research (keyword-driven, style-budgeted)
 
-`concise` / `balanced` / `detailed` shape generation *and* research effort — small hard caps,
-never exhaustive: web searches (1 / 2 / 3), refinement rounds (0 / 1 / 2), plus the answer length
-and structure. A smart decision-maker (the evidence evaluator) spends the budget only when the
-evidence actually needs it.
+```mermaid
+flowchart TB
+    S1([Search 1: planned query]) --> J{Evidence sufficiency + style budget}
+    J -->|thin AND budget left| K1[Search keyword 1]
+    K1 --> J2{Still thin?}
+    J2 -->|yes| K2[Search keyword 2]
+    J2 -->|yes| KAB[Search keyword1 + keyword2 combined]
+    K1 & K2 & KAB --> J
+    J -->|sufficient OR budget spent| OUT([Web results become citable n-evidence])
+```
+
+Budget by response style: **concise** = 1 search, **balanced** = 2 + 1 refinement,
+**detailed** = 3 + 2 refinements. Hard-capped — detailed never means exhaustive.
+
+### 3.4 Human-in-the-loop (HITL)
+
+```mermaid
+flowchart TB
+    P([After planning]) --> C{HITL enabled AND stop-asking NOT set AND within max?}
+    C -->|no| GO[Continue workflow]
+    C -->|yes| D{Clarifier: genuinely blocking ambiguity?}
+    D -->|no| GO
+    D -->|yes| PAUSE[Execution parked in waiting_input]
+    PAUSE --> UI[Chat shows question card - Answer / Continue without clarifications]
+    UI --> ANS([Answer -> clarify API -> resume with Q/A folded into context])
+    UI --> SKIP([Stop asking -> resume, no more questions this execution])
+```
+
+### 3.5 Context management (memory buffer + hierarchical summaries + memories)
+
+```mermaid
+flowchart TB
+    subgraph "Every answer"
+        B[Buffer - newest ~12 messages verbatim] --> PROMPT
+        S[Latest rolling summary of older messages] --> PROMPT
+        M[Top durable memories for this user] --> PROMPT[Prompt assembly]
+    end
+    DONE([Execution completed]) --> INC{Incognito?}
+    INC -->|yes| SKIP[Learn nothing - skip all jobs]
+    INC -->|no| NEW{Messages since last summary >= threshold?}
+    NEW -->|yes| Q1[Queue summarize job - low priority]
+    NEW -->|no| Q2[Queue memory-extraction job]
+    Q1 --> MERGE[LLM merges older messages INTO the rolling summary - one row per conversation]
+    Q2 --> EXT[LLM extracts 0-3 durable facts - deduped - into memories table]
+    MEM([User can search / edit / delete every memory in the Memories modal])
+```
+
+All maintenance runs on a **dedicated RabbitMQ queue consumed with prefetch=1** — user
+executions always win the worker and the LLM first; jobs are tiny (~300 tokens).
+
+### 3.6 Semantic caching
+
+```mermaid
+flowchart TB
+    Q([Query]) --> E[Embed query]
+    E --> L{Similar entry >= threshold 0.92<br/>AND same model AND version unchanged?}
+    L -->|yes| HIT[Stream cached answer in chunks + replay citations - marked in trace]
+    L -->|no| LIVE[Normal retrieval + generation -> store answer with citations]
+    DOC([Any document added / replaced / deleted]) --> V[Bump tenant version key]
+    V --> INV[All cached answers for that tenant become unreachable instantly]
+```
+
+Only clean RAG answers are cached — tool/web-assisted, short, or uncited answers never enter the
+cache. Platform kill-switch: `SEMANTIC_CACHE_ENABLED`.
+
+### 3.7 Confidence & citation validation
+
+```mermaid
+flowchart TB
+    A([Generated answer]) --> P[Parse all n references]
+    P --> V{Every n resolves to a real source?}
+    V -->|no| INV[Mark invalid + drop dangling references]
+    V -->|yes| OK[All citations valid]
+    P --> COV[coverage = cited / total sources]
+    P --> SUF{Evidence was sufficient?}
+    SUF -->|yes| S1[0.4 x 1.0]
+    SUF -->|no| S2[0.4 x 0.4]
+    P --> DEP[0.25 x min 1, evidence_chunks / 5]
+    COV & S1 & S2 & DEP --> SCORE[confidence = 0.35 x coverage + ... ]
+    SCORE --> LVL[high >= 0.75 - medium >= 0.5 - low below]
+    SCORE --> T([Shown in Execution Trace + persisted per execution])
+```
+
+If citations are required and the answer has none despite sources existing, one stricter
+regeneration retry runs (bounded) — then it reports honestly.
+
+### 3.8 Role-aware RAG
+
+```mermaid
+flowchart TB
+    ADM([Admin sets job title + responsibilities<br/>Administration -> Users -> role dialog]) --> DB[(organization_members<br/>job_title - responsibilities)]
+    DB --> LOAD[Agent worker loads the requester's digest per query]
+    LOAD --> INJ[Injected into: intent classification - query expansion - answer generation]
+    INJ --> OUT([Terminology, depth and emphasis match the user's role])
+```
+
+Editable **only** by org admins; changes are audited. Digest is dense by design.
 
 ---
 
-## 3. The algorithms (how each component works)
+## 4. Document ingestion pipeline
 
-### Orchestration (LangGraph)
-A typed state machine (`AgentState` dataclass) compiled per execution. Nodes: understand → plan →
-clarify → route → {cache_check, retrieve, crew, tools, evaluate, generate, validate}. Conditional
-edges implement the routing table above. Budgets are enforced in code: `max_iterations` evidence
-retries, `max_parallel_tasks` retrieval semaphore, `AGENT_MAX_TOOL_CALLS`, a global execution
-timeout, and cooperative cancellation (Redis flag checked between nodes and per token).
-**Security rule**: permissions are resolved in PostgreSQL before the graph runs; the graph only
-ever sees pre-authorized KB ids; plan steps carrying foreign KB ids are intersected server-side.
+```mermaid
+flowchart TB
+    U([Upload - max 25 MB per file<br/>pdf docx txt md csv xlsx html zip]) --> V{Rust service}
+    V -->|SHA-256 + magic-byte sniff + extension-mismatch + zip-bomb check| MINIO[Store in MinIO]
+    V -->|fail| REJ([Rejected with reason])
+    MINIO --> MQ[RabbitMQ job]
+    MQ --> W{File type}
+    W -->|pdf| PP[pypdf text + re-flow + pdfplumber tables -> markdown]
+    W -->|docx| DW[python-docx paragraphs + tables -> markdown]
+    W -->|xlsx csv| XL[Sheets/rows -> markdown tables]
+    W -->|html| HT[BS4 text + tables -> markdown]
+    W -->|zip| ZI[Rust-approved entries -> child documents]
+    PP & DW & XL & HT & ZI --> CH[Chunking: recursive / fixed / structure-aware<br/>tables split by rows with header repetition]
+    CH --> EM[Embeddings: bge-small local or bge-m3 GPU]
+    EM --> IX[Qdrant: dense + IDF-sparse vectors, doc_metadata payload]
+    IX --> DONE([Indexed - versioned - searchable])
+```
 
-### Query expansion & RAG fusion (one user toggle)
-*RAG fusion* implies expansion + decomposition — one switch drives all three:
-1. **Expansion** — an LLM rewrites the question into up to 3 focused sub-queries (original +
-   synonym phrasings + implied sub-questions), JSON-structured, with fallback to the original.
-2. **Parallel retrieval** — each sub-query runs the full hybrid pipeline concurrently (bounded by
-   `max_parallel_tasks`).
-3. **Cross-query RRF fusion** — results from all sub-queries compete in ONE fused ranking:
-   `score(chunk) = Σ 1/(60 + rank_in_each_leg)`; fused list is deduplicated, optionally reranked,
-   thresholded, cut to `final_top_k`. Evidence found by *any* phrasing surfaces; the trace shows
-   every fused query.
-
-### Retrieval legs (per sub-query)
-Dense (Qdrant HNSW cosine) + sparse (BM25-style via Qdrant IDF sparse vectors) fused with
-**weighted RRF**: `α·w(dense_rank) + (1−α)·w(sparse_rank)` — `hybrid_alpha` genuinely trades
-semantic vs lexical. Optional cross-encoder reranker (TEI-style `/rerank`; skipped gracefully when
-no endpoint). Document pinning narrows any search to specific files the user is authorized for.
-
-### Web research (when web search is on)
-Iterative and tree-like, bounded by the response style:
-1. First search on the planned query (or its expansion sub-queries — each becomes its own search).
-2. A sufficiency verdict judges the snippets; if thin, ONE refined query (from the evaluator's
-   `refined_query`) is searched — that result can propagate further rounds within budget.
-3. Web results become citable `[n]` evidence alongside document chunks (web citations carry URLs).
-
-### Evidence evaluation & controlled retry
-After retrieval/tools, an evaluator judges sufficiency. Insufficient → list of gaps + ONE refined
-retrieval query → loop back, bounded by `max_iterations`. When the budget is spent, generation
-proceeds and explicitly reports what's missing instead of guessing.
-
-### Human-in-the-loop (HITL)
-When enabled, a conservative agent may pause the execution (`waiting_input`) to ask ONE short
-question. The user answers inline or hits "stop asking" (`stop_asking`), optionally bounded by
-`max_clarifications` (empty = unlimited). Answers resume the same execution with the Q/A folded
-into the context. Q/A pairs persist in the execution's agent state — reload-safe.
-
-### Context management (memory buffer + hierarchical summarization + memories)
-Production-light, three mechanisms — none of them blocking a live query:
-1. **Memory buffer** — the newest ~12 messages stay verbatim in the prompt.
-2. **Hierarchical summarization** — when a conversation accumulates ≥ `context_summarize_threshold`
-   messages beyond the last summary, a job merges the older messages INTO the existing rolling
-   summary (summary-of-summary; one row per conversation — no unbounded growth). Summaries are
-   injected into later prompts.
-3. **Memory extraction** — durable user facts (preferences, projects, constraints) extracted from
-   each exchange, deduplicated, stored per user; **searchable/editable/deletable** by the user in
-   the Memories modal; injected into future answers.
-**Queueing**: summarization/extraction run on a dedicated RabbitMQ queue consumed with
-**prefetch=1** in the worker's second consumer loop — user executions always win the event loop
-and the LLM first; jobs are tiny (~300 output tokens) so vLLM occupancy stays negligible.
-**Incognito**: per-conversation switch — no summaries, no memory extraction, no title learning;
-existing memories are not injected either.
-
-### Semantic caching (researched, production-grade)
-Best for FAQ-style traffic over stable corpora. Design decisions: tenant-scoped entries;
-similarity threshold (default 0.92) on query embeddings; **invalidated automatically when any
-document in the tenant changes** (version-bump key); TTL (24 h); **never caches tool/web-assisted
-answers** (time-sensitive) or short/uncited answers when citations are required; hits replay the
-cached answer chunked **with its citations** and are marked in the event stream, trace and UI;
-platform kill-switch (`SEMANTIC_CACHE_ENABLED`) + Prometheus hit-rate metrics; the toggle lives in
-Advanced for power users.
-
-### Document ingestion & tables
-Upload → **Rust** fingerprint/validation (streaming SHA-256, magic-byte sniffing, extension-mismatch
-rejection, zip-bomb/traversal verdicts) → MinIO → RabbitMQ → worker: parse → **text re-flow**
-(PDF word-fragment reconstruction, de-hyphenation) → **table extraction** (pdfplumber for PDFs;
-markdown tables for DOCX/XLSX/CSV/HTML) → chunking (recursive / fixed / structure-aware;
-**table-aware** — tables split by rows with header repetition) → embeddings → Qdrant.
-**Incremental indexing**: replacing a file creates version N+1 and atomically swaps vectors;
-deleting removes file + rows + vectors. Charts/figures are not interpreted (future: vision LLM).
-
-### Evaluation (admin)
-Auto-generates grounded questions (LLM, easy/medium/hard) over a collection, runs them through the
-real configured pipeline, reports **deterministic** Recall@K / MRR / nDCG@K / Precision@K, measured
-latency percentiles, and **optional judge-LLM answer scoring** (faithfulness/relevance 1–5,
-separately labeled as opinionated). Runs persist with time + admin; expandable history.
+**Capability boundaries (honest):**
+- ✅ Tables (PDF via pdfplumber; DOCX/XLSX/CSV/HTML → markdown), markdown headings drive structure-aware chunking, PDF text re-flow (word-per-line repair, de-hyphenation)
+- ⚠️ **Images / charts: not interpreted** — future: vision-LLM via the same vLLM endpoint
+- ⚠️ **Handwritten / skewed / low-quality scans: need `PARSING_BACKEND=docling`** (OCR-capable layout backend) — default backend has no OCR
+- Incremental indexing: replace a file → version N+1, vectors swapped atomically; delete removes file + rows + vectors
 
 ---
 
-## 4. Features at a glance
+## 5. Feature matrix
 
 | Area | What you get |
 |---|---|
-| Chat | Live token streaming, auto-scroll, cancel, **Execution Trace modal**, HITL clarification cards, incognito mode |
-| Retrieval | Hybrid (weighted RRF), query expansion + RAG fusion (one toggle), reranker, pinned documents, per-conversation versioned config with reset-to-defaults |
-| Memory | Rolling conversation summaries + durable user memories (searchable/editable/deletable) |
-| Knowledge | Multi-format ingestion incl. tables, incremental re-index, versioning, zip support (Rust-guarded) |
-| Multi-tenancy | Personal workspaces + orgs, teams, resource grants; RBAC resolved in PostgreSQL only |
-| Assistants | Managed assistants with prompts, KB subsets, per-assistant tools |
-| Admin | Org-scoped user management, teams, permissions, audit log, evaluation runner; platform-admin break-glass bootstrap |
+| Chat | Live token streaming, auto-scroll, cancel, rich citation chips (doc + page), HITL clarification cards, incognito mode, Execution Trace modal |
+| Retrieval | Hybrid (weighted RRF), expansion + RAG fusion (one toggle), keyword web loop, reranker, pinned documents, versioned per-conversation config with reset-to-defaults |
+| Memory | Rolling conversation summaries + durable user memories (searchable/editable/deletable), incognito |
+| Knowledge | 7 formats + zip, tables, incremental re-index, versions, user metadata on chunks |
+| Admin | Org-scoped users (create/edit/password reset), role digests for RAG, teams, permissions, audit log, evaluation runner, break-glass bootstrap |
 | Realtime | Versioned WS protocol, seq-based replay — executions survive disconnects |
-| Observability | Prometheus/Grafana, optional Langfuse, structured logs, cache hit-rate metrics, `/readyz` per-dependency |
+| Observability | Prometheus/Grafana, optional Langfuse, cache hit-rate metrics, `/readyz` |
 
-## 5. Tech stack & architecture
+## 6. Tech stack
 
 | Layer | Technology |
 |---|---|
 | Frontend | Next.js 15 + TypeScript (strict), Tailwind, shadcn-style UI, react-query v5, zustand |
-| API | Python 3.12 + FastAPI (REST + WS gateway), SQLAlchemy 2.x async, Alembic-ready |
-| Shared core | `packages/nexus-core` — models, security, clients, retrieval, ingestion, context mgmt (single source of truth) |
-| Orchestration | LangGraph (state machine) + PydanticAI (typed agents) + CrewAI (deep-research crew) |
-| Ingestion | Python workers (pypdf + pdfplumber, python-docx, openpyxl, BS4; optional Docling) |
+| API | Python 3.12 + FastAPI (REST + WS gateway), SQLAlchemy 2.x async |
+| Shared core | `packages/nexus-core` — models, security, clients, retrieval, ingestion, context mgmt |
+| Orchestration | LangGraph (workflow) + PydanticAI (typed agents) + CrewAI (deep-research crew) |
+| Memory/Context | Custom module (buffer + rolling summaries + durable memories) on PostgreSQL/Redis/RabbitMQ |
+| Ingestion | pypdf + pdfplumber, python-docx, openpyxl, BS4; optional Docling |
 | Systems | Rust + Axum (fingerprinting, validation, zip safety) |
 | Tools | MCP server (FastMCP) with capability tokens + SSRF protection |
-| Data | PostgreSQL · Qdrant (dense + IDF-sparse) · Redis · MinIO · RabbitMQ (DLQ + priority queues) |
-| Delivery | Docker Compose (profiles: `demo`, `observability`), nginx |
+| Data | PostgreSQL · Qdrant · Redis · MinIO · RabbitMQ · Nginx |
 
-```text
-Next.js ── Nginx ── FastAPI ──► PostgreSQL (authz authority)
-                  │       └─► RabbitMQ ─► Ingestion Worker ─► MinIO + Qdrant
-                  │                  └──► Agent Worker (LangGraph/PydanticAI/CrewAI)
-                  └─ WS /ws/executions/{id} ── Redis streams ──┘ (plus low-priority context queue)
-                              MCP Server (tools) · Rust service (upload safety)
-```
+## 7. Data model (brief)
 
-## 6. Data model (brief — DDL in `packages/nexus-core/nexus_core/db/models.py`)
+Identity: `users` · `organizations` · `organization_members` (role + **job_title/responsibilities digest**) ·
+`teams` · `resource_permissions` · `refresh_tokens`. Knowledge: `knowledge_bases` · `documents` ·
+`document_versions` · `document_chunks` · `ingestion_jobs`. Assistants: `assistants` (+KB/tool links).
+Chat: `conversations` (incognito) · `messages` · `conversation_configurations` (versioned) ·
+`executions` (config snapshot + confidence) · `execution_events` · `execution_sources`.
+Context: `conversation_summaries` · `memories`. Platform: `tools` · `audit_logs` · `usage_records` ·
+profiles · `evaluation_datasets`/`evaluation_runs`.
 
-Identity: `users` · `organizations` (personal|organization) · `organization_members` · `teams` ·
-`team_members` · `resource_permissions` · `refresh_tokens`. Knowledge: `knowledge_bases` ·
-`documents` · `document_versions` · `document_chunks` · `ingestion_jobs`. Assistants:
-`assistants` (+KB/tool links). Chat: `conversations` (incognito flag) · `messages` ·
-`conversation_configurations` (append-only versions) · `executions` (config snapshot) ·
-`execution_events` (seq replay) · `execution_sources`. Context: `conversation_summaries` (rolling)
-· `memories` (per user). Platform: `tools` · `audit_logs` · `usage_records` · profiles ·
-`evaluation_datasets`/`evaluation_runs`.
+## 8. Evaluation (admin)
 
-## 7. Honest limitations & future work
+Administration → **Evaluations**: samples documents, LLM-generates grounded questions
+(easy/medium/hard), runs them through the real configured pipeline → deterministic
+Recall@K / MRR / nDCG@K / Precision@K + latency percentiles + optional judge-LLM answer scoring
+(faithfulness/relevance, labeled as opinionated). Reports persist with time + admin.
 
-- **Charts/figures are not interpreted** (tables are). Future: Docling page OCR + a vision-L via
-  the same vLLM endpoint — no architecture change needed.
-- Scanned PDFs need the optional Docling backend; embedding-model switches require reprocessing;
-  web search = DuckDuckGo (no key) or Tavily; no GraphRAG by design; judge-based evaluation
-  quality depends on the judge model.
-- The HITL clarifier is conservative but model-dependent — a 4B model asks more than a larger one;
-  users control max-questions and stop-asking.
+## 9. Honest limitations & future work
 
-## 8. Docs & tests
+- Charts/images not interpreted (future: vision-LLM via vLLM); handwritten/skewed scans need Docling
+- Embedding-model switches require reprocessing; web search = DuckDuckGo/Tavily; no GraphRAG by design
+- HITL eagerness depends on model size; confidence is heuristic, not calibrated probability
+
+## 10. Docs & tests
 
 `docs/architecture.md` · `security.md` · `agent-workflow.md` · `database.md` · `deployment.md` ·
-`evaluation.md` · `decisions/ADRs.md` · `api-contract(-v2).md` · `ws-protocol.md` ·
-`frontend-guide.md`.
+`evaluation.md` · `decisions/ADRs.md` · `api-contract(-v2).md` · `ws-protocol.md`.
 
 ```bash
-cd packages/nexus-core && pytest tests/ -q   # security matrix, chunking/tables, metrics, tokens, cache
-cd services/api && pytest tests/ -q          # auth, RBAC over HTTP, tenant isolation, config versioning
+cd packages/nexus-core && pytest tests/ -q   # security matrix, chunking, metrics, tokens, cache
+cd services/api && pytest tests/ -q          # auth, RBAC, tenant isolation, config versioning
 ```
