@@ -1,6 +1,6 @@
 import type { ConversationConfig, AgentStage, PlanStep } from "@/types/api";
 
-export const APP_NAME = "NEXUS";
+export const APP_NAME = "OMNIA";
 export const APP_VERSION = "0.1.0";
 export const PAGE_SIZE = 25;
 

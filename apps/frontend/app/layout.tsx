@@ -20,11 +20,11 @@ const jetbrainsMono = localFont({
 
 export const metadata: Metadata = {
   title: {
-    default: "NEXUS — Knowledge Assistant",
-    template: "%s · NEXUS",
+    default: "OMNIA — Knowledge Assistant",
+    template: "%s · OMNIA",
   },
   description:
-    "NEXUS turns your documents into grounded answers: knowledge bases, assistants, agent executions with full traces, and citations.",
+    "OMNIA turns your documents into grounded answers: knowledge bases, assistants, agent executions with full traces, and citations.",
 };
 
 export const viewport: Viewport = {
