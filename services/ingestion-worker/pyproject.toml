@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nexus-ingestion-worker"
+version = "0.1.0"
+description = "NEXUS ingestion worker"
+requires-python = ">=3.11"
+dependencies = ["nexus-core[parsing]"]
+
+[tool.setuptools.packages.find]
+include = ["ingestion_worker*"]

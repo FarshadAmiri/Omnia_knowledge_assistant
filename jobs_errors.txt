@@ -1,0 +1,134 @@
+I have some problems here:
+this is my vllm configuration:
+
+source vllm-venv/bin/activate
+
+python -m vllm.entrypoints.openai.api_server \
+--host 0.0.0.0 --port 8002 \
+--model /home/farshad/models/Qwen3-4B-AWQ \
+--served-model-name Qwen3-4B \
+--dtype auto \
+--quantization awq \
+--max-model-len 16384 \
+--gpu-memory-utilization 0.80 \
+--enforce-eager \
+--swap-space 1
+
+
+when i have it run (LLM on VLLM), it still does not respond in the chat page in webapp. my vllm server i think does not receive any query.
+
++ when i select a knowledge vase in a chat , i encounter error "save configuration failed: Internal server error" !
+
++ i want full observability (transparency) implemented for reesponses users receive. so for each generated answer there is a modal that user can click to open it and it shows the workflow decided to be performed, all steps done for the user query with details (any agentic step such as retrieval from which vdb or collection, debate, web-search, ... or even response validation checks). i dont want u to implemet it the way i express. implement it the way it is more production level and professional.
+
++ create a admin panel. there admins can create / edit users an teams and edit their authorizations. admin members have full access. make a way that anyone can create an admin acoount with a secret (what is the way to handle this professionally and in production level? idk ! implement it and guide me with enough explanations of on one of the relevant files).
+
++ create a readme which contains useful information about workflow, features, tech stack and technologies used, backend schema (with techs, details and language used for each. on design schema you can be brief but i need details in text), options for users to use this product, and every information that seems worthy to say. but try to be concise.
+
++ in http://localhost/knowledge/ i can see document chunks but it shows the chuncks with enter after each word (next line) like: 
+OpenCV
+is
+one
+of
+the
+most
+widely
+
+
+---------------------
+Add these features in professional way suitable for production level prodcut:
+* Query expansion ,RAG fusion (with or without web-search based on whether user enabled it already or not) 
+* incremental indexing (so i can update or delete a document)
+* semantic caching.
+
+
++ add this that if user set human-in-the-loop true, model may encounter user with questions to clear his request based on orchestrator discretion (it must have two options along it: first a max number of human-in-the-loop encounters set by user and he also can set no max; second when any question is brought up and asked from user it should have an option to not ask question anymore from user and continue without any interference)
+
++ users are set their authorizatoin to access what collections and shards by admins (it can be multiple ones), but when they make query, they can select either their desired collection and shard as well as any specific document (user can select a specific collection and shard that he is aithorized for as well as another separate document on another collection who is authorized for as well. they also can upload their documents of max 25mb to those.). think it through, i might have something wrong in my mind. so you come up with best solution for this need and implement it with proper considerations.
+
++ now you use this BAAI/bge-small-en-v1.5 · 384d as embedding model. find a proper model which is very popular for multilingual (it should support persian) that has high performance and speed. quality matters more.
+
++ some PDFs or word files (which both should be supported) have tables. i want to regard those matters with production level solutions (i heard MarkItDown by microsfot does something similar, idk if i am right. but investiagte and find best solution for now and implement it). ultimately, my RAG system can have ability to interpret and understand tables (or even charts if possible without using heavy multimodal models). if you could not do that , pls note it in future tasks in readme and explain there what ability our system does not have and can have in future (and a brief how). 
+
++ i want an evaluation page for our RAG pipeline (which is accessible only for admin level users). there admins can test a collection automatically (with all settings that is usually provided for users :basic, advanced, ...): some docs are randomly selected and our LLM try to ask proper questions for evaluating the rag pipeline. it should have a benchmarking or evaluation ability near to standards in the field (probably various questions with various difficulties and requirements, some may need multi-search or rag fusion or query expansion which we want it to be implemented). (make notes somewhere clickbale that what this evaulation system does in professional way but concise and and how does it and explain metrics and proper scores, ...). it should report everything that matters in RAG pipeline evaluation with proper metrics. exact retrieval performance, speed. idk if it can rate inference quality too, but note it if it cannot. it can get a endpoint and its optinal cofigurations for using another more powerful LLM for evaluating inference quality.
+also it should retain reports so i can see any evaluation had been done historically with time and admin user that did it, with full details (its report stance can be open up so the report name does not take much space)
+
+
+
+FIXED
+########################################################
+
+errors:
+* In + New Asisstant modal tools section remained unfinished (as a list) but modal is not scrollable.
+
+* i wanted to test evaluation section. when i open Administration panel as an Org admin it says: Something went wrong Platform admin required Retry. meanwhile i clicked on create user but the modal create user button was deactivated. i guess there is something wrong with the Administration section. test and refine it thoroughly.
+
+* what is execution inspector vs execution trace. i am satisified with execution trace but put it in a mdoal not a full page that it is hard to close it by the click on small edge corner close button.
+
+* if execution inspector is intended to be used before generation of complete answer remove it. it often just contains pipeline section with a single word in it "Validation". remove this section
+
+* where is re-ranking model? in advanced configurations of the chats i see "Reranking Re-score retrieved chunks with a cross-encoder" but i cannot enable/disable it and idk if it is using it or not. (a lightweight yet good model is enough for now)
+
+in advanced chat configurations i cannot see numbers of similarity threshold, top k, ... ,and all other adjustible bars. for all chat configs we should have a reset to default nutton too. also human-in-the-loop section is not adjustible. also what are these tools? Tools (Web search, Web fetch, Calculator ,Date & time ,Spreadsheet). tools like Calculator and Date & time does not need a toggle button; they must be used from mcp server when necessary. just have a web-seacrh toggle button so user can enable/disable we search and fetch if he desires.
+
+remove this part: Citations required Answers must reference their sources
+
+move Response style (balanced, concise, ... ) to basic configurations.
+
+is semantic caching an option to ask for users to toggle? i think we should have broader considerations for that. research its use cases and make semantic caching like a production level feature.
+
+
+FIXED
+######################################
+
+errors:
+
+* explain briefly and simply in readme possible workflows and what intents and complexities can detcted for a query (i saw you note some info like "Intent: rag Complexity: simple" in execution trace). and hwo it affects workflow after detection
+
+* now execution trace modal does not scroll and i cannot see some of its parts because it is fixed and not long lists and opened sections avoid seeing it all for user.
+
+* basic tab in chat configurations does not have proper UI when i select a knowledge base. when i select a knowledge base it expands knowledge base card horizontally a little and it disrupts the view (some of whole basic area trespass into margin space)
+
+* make query expansion and RAG fusion enabled by default.
+
+* we have two options in chat configurations : "Query decomposition: Split complex questions into sub-queries" and "RAG fusion: Retrieve per sub-query and fuse results (implies expansion)". dont they do the same job? isnt it excessive if we have both options for user enable/disbale? make it one options named as RAG fusion. when it is enabled, both are enabled.
+
+* make sure that when web-search is on, it can sub query and decompose user query and problem too. it might be necessary to search different terms in internet, google and scrape web pages in order too prepare (and fuse) a proper answer for the user. it can be tree like too. so seacrh for a term propels us to search for anothe term because orchestrator thinks that the obtained information is not enough. the amount of effort and time allocated to a single response generation will be affected by response style setting (balanced, detailed or concise). have some logic for it. it does not mean that whenever detailed is on, so a thorough and very exhasutive exploration should be done for a single user query. make it smart and navigated by a smart decision maker. note all these orchestrator logic and schema in readme too (concise).
+
+* i want production level context management for this project. we will probably have memory buffering, Hierarchical Summarization and context compression, or one or two of them ,idk, but i dont want it be heavy. make considerations and planning for this context management capability, implement what suits the best. idk how to provide optimization for this so server wont be fully occupied becuase of all these compression tasks. it could have its own queue and queue  management logic. prioritize current querierd tasks by users to context management matters, considering vllm server level of occupation and speed.
+
+* incognito mode in chat option. when user enables incognito, no memory extracts from his queries and system responses.
+
+* user can see memories for each chats explicitly in a user friendly/searchable modal and have ability to delete or modify each one of them.
+
+* obviously, i want you to note every feature you implemented with its brief functional deiscription in readme.
+
+* after you did all those: once again, read the readme file. try to eliminate repetitive and duplicate facts you expressed, reorganize the readme structure to be crystal clear, simple yet professional and containing ley points and features and concise. note key techs and approaches you had for everything (dont forget context management and other important parts too). i want functionality logic of each our component elaborated (i want the algorithm) for parts that have logics such as : orchestration and workflow opting, context management logic (what is and how it works and techs used for implementaion), logic for problem decomposition, query expansioon and RAG fusion, 
+
+* very important: I dont see Administration tab and Evaluation in tabs for an Org admin!
+
+
+FIXED
+#############################
+
+becuase my last query stopped in the middle of your process (you were doing that for hours), now messaging and chatting does not work. you should complete your last job sooner and make sure core funcationalities work properly. why are you taking so long?
+
+after that:
+
+when i toggle Incognito mode (enable/disable) half of the time it errors "internal server error , update failed".
+
+add this feature: user can create a chat for using his own docs, not pre-indexed docs. he can upload as many docs but each should be less than 25mb. make sure that  you have a solid strategy for naming doc objects and metadata you add for each for searching with payload. repetitive doc names might cause integrity or functional problems. 
+make sure docs selecting panel in Basic chat configurations don't be unlimited long so it makes accessing to bottom of the configuration list very hard. it should have its own scrollable section. (idk if u implemented that right or not)
+
+on Administration page, Evaluation tab,  did an evaluation and it is written that it is completed. when i click on the evaluation instance to see the result it goes to this page http://localhost/admin (text: Something went wrong An unexpected error occurred while rendering this page. Try again, and if the problem persists check the API health under Settings.)
+
+same happens if i click Audit log tab too (it goes to this page http://localhost/admin (text: Something went wrong An unexpected error occurred while rendering this page. Try again, and if the problem persists check the API health under Settings.)).
+
+FIXED
+##############################
+jobs:
+* Citation
+
+
+just answer these Questions:
+* does it add only retrieve chunk texts to the context or it adds also adjacent chunks too (previous and next chunks)?

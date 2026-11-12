@@ -1,0 +1,1 @@
+ALTER TABLE organization_members ADD COLUMN IF NOT EXISTS job_title VARCHAR(120); ALTER TABLE organization_members ADD COLUMN IF NOT EXISTS responsibilities TEXT;

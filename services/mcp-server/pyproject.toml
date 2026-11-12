@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nexus-mcp-server"
+version = "0.1.0"
+description = "NEXUS MCP tool server"
+requires-python = ">=3.11"
+dependencies = [
+    "nexus-core",
+    "mcp>=1.2,<2",
+    "uvicorn[standard]>=0.30",
+    "beautifulsoup4>=4.12",
+    "pandas>=2.2",
+    "openpyxl>=3.1",
+]
+
+[tool.setuptools.packages.find]
+include = ["mcp_server*"]

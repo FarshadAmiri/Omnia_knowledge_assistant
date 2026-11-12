@@ -1,0 +1,30 @@
+[package]
+name = "rust-ingestion"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+description = "NEXUS ingestion-support service: file fingerprinting, upload validation and safe zip inspection"
+publish = false
+
+[dependencies]
+axum = "=0.7.9"
+tokio = { version = "=1.41.1", features = ["full"] }
+# tower 0.5 pairs with axum 0.7.9 (tower-service 0.3 is shared, so
+# tower::ServiceExt::oneshot works on axum::Router in tests).
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["trace", "timeout", "limit"] }
+http-body-util = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+hex = "0.4"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+chrono = "0.4"
+thiserror = "1"
+# Pinned: 2.6.1 is the newest 2.x line (MSRV 1.73, compatible with rustc 1.83).
+zip = "=2.6.1"
+mime_guess = "2"
+
+[dev-dependencies]
+tempfile = "3"

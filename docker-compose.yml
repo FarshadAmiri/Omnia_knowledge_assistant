@@ -1,0 +1,334 @@
+name: nexus
+
+x-python-build: &python-build
+  context: .
+  dockerfile: infrastructure/docker/python-service.Dockerfile
+  args:
+    PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+
+services:
+  # ---------------------------------------------------------------- data stores
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-nexus}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-nexus-dev-password}
+      POSTGRES_DB: ${POSTGRES_DB:-nexus}
+      LANGFUSE_DB_PASSWORD: ${LANGFUSE_DB_PASSWORD:-langfuse-dev-password}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./infrastructure/docker/postgres-init.sql:/docker-entrypoint-initdb.d/10-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-nexus} -d ${POSTGRES_DB:-nexus}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+    networks: [nexus-internal]
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    networks: [nexus-internal]
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: nexus
+      RABBITMQ_DEFAULT_PASS: ${POSTGRES_PASSWORD:-nexus-dev-password}
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+    restart: unless-stopped
+    ports:
+      - "15672:15672" # management UI (dev)
+    networks: [nexus-internal]
+
+  minio:
+    # bitnamilegacy mirror of MinIO: docker.io/minio/minio is blocked on some networks
+    image: ${MINIO_IMAGE:-bitnamilegacy/minio:latest}
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-nexus-minio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-nexus-minio-dev-password}
+    volumes:
+      - minio_data:/bitnami/minio/data
+    healthcheck:
+      test: ["CMD-SHELL", "mc ready local || curl -sf http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    ports:
+      - "9000:9000" # presigned download URLs resolve here from the host browser
+      - "9001:9001" # console (dev)
+    restart: unless-stopped
+    networks: [nexus-internal]
+
+  qdrant:
+    image: qdrant/qdrant:v1.12.4
+    environment:
+      QDRANT__SERVICE__HTTP_PORT: 6333
+    volumes:
+      - qdrant_data:/qdrant/storage
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c ':> /dev/tcp/127.0.0.1/6333' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+    restart: unless-stopped
+    ports:
+      - "6333:6333" # dashboard (dev)
+    networks: [nexus-internal]
+
+  # Optional local embedding server (TEI, CPU) — lets the whole platform run
+  # without any external model infrastructure. Start with: --profile demo
+  tei-embeddings:
+    image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.7
+    profiles: ["demo"]
+    command: ["--model-id", "BAAI/bge-small-en-v1.5", "--max-client-batch-size", "32"]
+    volumes:
+      - tei_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:80/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 30
+      start_period: 180s
+    ports:
+      - "8001:80"
+    networks: [nexus-internal]
+
+  # ---------------------------------------------------------------- application
+  api:
+    build:
+      <<: *python-build
+      args:
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+        SERVICE_PATH: services/api
+        EXTRA_INSTALL: ""
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment: &api_env
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-nexus}:${POSTGRES_PASSWORD:-nexus-dev-password}@postgres:5432/${POSTGRES_DB:-nexus}
+      REDIS_URL: redis://redis:6379/0
+      RABBITMQ_URL: amqp://nexus:${POSTGRES_PASSWORD:-nexus-dev-password}@rabbitmq:5672/
+      MINIO_ENDPOINT: minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-nexus-minio}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-nexus-minio-dev-password}
+      QDRANT_URL: http://qdrant:6333
+      SECRET_KEY: ${SECRET_KEY:-change-me-generate-a-real-secret}
+      INTERNAL_SECRET: ${INTERNAL_SECRET:-internal-dev-secret}
+      LLM_BASE_URL: ${LLM_BASE_URL}
+      LLM_API_KEY: ${LLM_API_KEY}
+      LLM_MODEL: ${LLM_MODEL}
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL}
+      EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-1024}
+      RERANKER_BASE_URL: ${RERANKER_BASE_URL:-}
+      RERANKER_MODEL: ${RERANKER_MODEL:-}
+      RUST_SERVICE_ENABLED: ${RUST_SERVICE_ENABLED:-true}
+      RUST_SERVICE_URL: http://rust-ingestion:8090
+      RUST_SERVICE_TOKEN: ${RUST_SERVICE_TOKEN:-internal-dev-token}
+      MAX_UPLOAD_SIZE_MB: ${MAX_UPLOAD_SIZE_MB:-100}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://localhost}
+      PLATFORM_ADMIN_EMAIL: ${PLATFORM_ADMIN_EMAIL:-admin@nexus.local}
+      PLATFORM_ADMIN_PASSWORD: ${PLATFORM_ADMIN_PASSWORD:-change-me-immediately}
+      ENABLE_LANGFUSE: ${ENABLE_LANGFUSE:-true}
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+      LANGFUSE_HOST: http://langfuse:3000
+      ENABLE_METRICS: ${ENABLE_METRICS:-true}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+      qdrant: { condition: service_healthy }
+      minio: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')\""]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+    networks: [nexus-internal]
+
+  ingestion-worker:
+    build:
+      <<: *python-build
+      args:
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+        SERVICE_PATH: services/ingestion-worker
+        EXTRA_INSTALL: "parsing"
+    command: ["python", "-m", "ingestion_worker.worker"]
+    environment:
+      <<: *api_env
+      PARSING_BACKEND: ${PARSING_BACKEND:-default}
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+      qdrant: { condition: service_healthy }
+      minio: { condition: service_healthy }
+      api: { condition: service_started }
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+    networks: [nexus-internal]
+
+  agent-worker:
+    build:
+      <<: *python-build
+      args:
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+        SERVICE_PATH: services/agent-runtime
+        EXTRA_INSTALL: ""
+        PIP_EXTRAS: "langgraph pydantic-ai crewai mcp"
+    command: ["python", "-m", "agent_runtime.worker"]
+    environment:
+      <<: *api_env
+      MCP_SERVER_URL: http://mcp-server:8081/mcp
+      AGENT_MAX_ITERATIONS: ${AGENT_MAX_ITERATIONS:-5}
+      CREW_RESEARCH_ENABLED: ${CREW_RESEARCH_ENABLED:-true}
+      WEB_SEARCH_PROVIDER: ${WEB_SEARCH_PROVIDER:-duckduckgo}
+      TAVILY_API_KEY: ${TAVILY_API_KEY:-}
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+      qdrant: { condition: service_healthy }
+      mcp-server: { condition: service_started }
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+    networks: [nexus-internal]
+
+  mcp-server:
+    build:
+      <<: *python-build
+      args:
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+        SERVICE_PATH: services/mcp-server
+        EXTRA_INSTALL: "parsing"
+        PIP_EXTRAS: "mcp"
+    command: ["python", "-m", "mcp_server.main"]
+    environment:
+      <<: *api_env
+      INTERNAL_SECRET: ${INTERNAL_SECRET:-internal-dev-secret}
+    depends_on:
+      postgres: { condition: service_healthy }
+      qdrant: { condition: service_healthy }
+      minio: { condition: service_healthy }
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+    networks: [nexus-internal]
+
+  rust-ingestion:
+    build:
+      context: ./services/rust-ingestion
+      dockerfile: Dockerfile
+    environment:
+      PORT: "8090"
+      INTERNAL_TOKEN: ${RUST_SERVICE_TOKEN:-internal-dev-token}
+      ARCHIVE_MAX_UNCOMPRESSED_MB: "500"
+      RUST_LOG: info
+    depends_on: []
+    restart: unless-stopped
+    networks: [nexus-internal]
+
+  frontend:
+    build:
+      context: ./apps/frontend
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_APP_NAME: ${NEXT_PUBLIC_APP_NAME:-NEXUS}
+        NEXT_PUBLIC_API_BASE: /api/v1
+        NEXT_PUBLIC_WS_BASE: /ws
+    depends_on:
+      api: { condition: service_started }
+    restart: unless-stopped
+    networks: [nexus-internal]
+
+  nginx:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./infrastructure/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "80:80"
+    depends_on:
+      frontend: { condition: service_started }
+      api: { condition: service_started }
+    restart: unless-stopped
+    networks: [nexus-internal]
+
+  # ------------------------------------------------------ observability (profile)
+  langfuse:
+    image: langfuse/langfuse:2
+    profiles: ["observability"]
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-nexus}:${LANGFUSE_DB_PASSWORD:-langfuse-dev-password}@postgres:5432/langfuse
+      NEXTAUTH_URL: http://localhost:3100
+      NEXTAUTH_SECRET: ${SECRET_KEY:-change-me-generate-a-real-secret}
+      SALT: ${SECRET_KEY:-change-me-generate-a-real-secret}
+      TELEMETRY_ENABLED: "false"
+    ports:
+      - "3100:3000"
+    depends_on:
+      postgres: { condition: service_healthy }
+    restart: unless-stopped
+    networks: [nexus-internal]
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    profiles: ["observability"]
+    volumes:
+      - ./infrastructure/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "9090:9090"
+    networks: [nexus-internal]
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    profiles: ["observability"]
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-nexus-admin}
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+    volumes:
+      - ./infrastructure/grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "3001:3000"
+    depends_on:
+      - prometheus
+    networks: [nexus-internal]
+
+volumes:
+  postgres_data:
+  redis_data:
+  rabbitmq_data:
+  minio_data:
+  qdrant_data:
+  tei_data:
+  prometheus_data:
+  grafana_data:
+
+networks:
+  nexus-internal:
+    driver: bridge

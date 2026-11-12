@@ -1,0 +1,49 @@
+source vllm-venv/bin/activate
+
+python -m vllm.entrypoints.openai.api_server \
+--host 0.0.0.0 --port 8002 \
+--model /home/farshad/models/Qwen3-4B-AWQ \
+--served-model-name Qwen3-4B \
+--dtype auto \
+--quantization awq \
+--max-model-len 16384 \
+--gpu-memory-utilization 0.80 \
+--enforce-eager \
+--swap-space 1
+
+--------------------------------------------------------------------
+
+python -m vllm.entrypoints.openai.api_server \
+--host 0.0.0.0 --port 8002 \
+--model Qwen/Qwen3-4B-AWQ \
+--dtype auto \
+--quantization awq \
+--max-model-len 16384 \
+--gpu-memory-utilization 0.80 \
+--enforce-eager \
+--swap-space 1
+
+
+--------------------------------------------------------------------
+
+model source: ~/.cache/huggingface/hub/models--Qwen--Qwen3-4B-AWQ
+
+--------------------------------------------------------------------
+MedGemma 4b instruction tuned
+
+
+python -m vllm.entrypoints.openai.api_server \
+  --host 0.0.0.0 \
+  --port 8002 \
+  --model /home/farshad/models/medgemma-4b-it \
+  --served-model-name MedGemma-4B \
+  --dtype bfloat16 \
+  --max-model-len 2048 \
+  --gpu-memory-utilization 0.95 \
+  --enforce-eager \
+  --swap-space 1
+
+
+watch -n 0.5 nvidia-smi
+
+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

@@ -1,0 +1,21 @@
+* change the name to Omnia. you have to change logo too. i created a folder named logo and put some logo files in it. u can use them. but they are not transparent and need preprocessing. place the files u need in right place and u can delete logo folder after that (i have a copy). if making a proper logo out of that is hrad for you , let it go. it is not important now. just name Omnia.
+
+* i dont get this organization and layering you created. i prefer this way:
+everyone can create an admin account (with full access to everything) by having a secret key which is set in one of setting files (.env, dockerfile, dockercompose, i dont know which is better at all. decide and do best.)
+i want simpler authorization layering. we have just two groups of users in terms of authorization. normal users and admins.
+admins can create and edit other users. 
+
+
+enable citation - clear and easy UI 
+report final response confidence in execution report
+multi keyword search (query expansion, if query expansion is on it should choose between 2 to 4 keywords to search/web-search about. websearch with both keywords (a + b) if websearch is enabled)
+query expansion should consider that user may not be able to provide correct keywords or he provides domain mismatched keywords, so llm should decide what keywords and query to work on.
+when a document is added, we can add metadeata regarding that document, and it could be very useful in retrievals.
+different users, based on their organizational role (which should be fixed and assigned/editable only by the service admins) should have different metadata as role, responsibilities and maybe other data. it should be very digest. when rag system wants to detect intent, perform query expansion and provide final response it should regard the issue according to the user's organizational role and responsibilities.
+#####################
+
+in readme.md i want to have dedicated sections to each core component of our harness (each workflow like component) like context management, query expansion, , intent detecion, ... . in each section explian workflow in a workflow or flowchart manner so reader can understand jow that workflow works. algorith (if/thens) underlying our context management for example. all with a flowchart that shows that perfectly clear and understanding for reader.
+
+* what is our document ingestion pipeline? what can it do especially to documents with images, tables, charts, handwritten or low quality texts (visually harder to read and skewed), can it detect markdowns.
+
+* do we have hierarchical semantic search. take into accounts document name, chapters names, 

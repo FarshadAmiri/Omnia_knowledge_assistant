@@ -1,0 +1,63 @@
+{
+  "name": "aurora-demo-qa",
+  "description": "Retrieval quality dataset over the Aurora demo corpus. Run after seeding + ingestion.",
+  "top_k": 10,
+  "questions": [
+    {
+      "id": "q1",
+      "question": "How many vacation days do Aurora employees get per year?",
+      "expected_doc": "aurora_handbook.md",
+      "expected_answer": "25 days of paid vacation plus public holidays; up to 5 unused days may carry over.",
+      "keywords": ["25 days", "vacation"]
+    },
+    {
+      "id": "q2",
+      "question": "What is the maximum payload and reach of the Atlas-7?",
+      "expected_doc": "atlas7_spec.md",
+      "expected_answer": "45 kg payload and 2.4 m maximum reach.",
+      "keywords": ["45 kg", "2.4"]
+    },
+    {
+      "id": "q3",
+      "question": "What is the safe operating speed of the Atlas-7 near human workers?",
+      "expected_doc": "atlas7_spec.md",
+      "expected_answer": "0.8 m/s under ISO 3691-4 safety monitoring.",
+      "keywords": ["0.8 m/s"]
+    },
+    {
+      "id": "q4",
+      "question": "What was the most common incident category in the Q3 field report?",
+      "expected_doc": "atlas7_q3_report.md",
+      "expected_answer": "Gripper calibration drift (31% of tickets).",
+      "keywords": ["gripper calibration drift", "31%"]
+    },
+    {
+      "id": "q5",
+      "question": "Why does APAC have lower uptime than other regions?",
+      "expected_doc": "atlas7_q3_report.md",
+      "expected_answer": "Humidity-related scanner fogging in coastal facilities.",
+      "keywords": ["humidity", "fogging"]
+    },
+    {
+      "id": "q6",
+      "question": "Which WMS vendors does Atlas-7 integrate with?",
+      "expected_doc": "atlas7_spec.md",
+      "expected_answer": "LogiStar (v4.2+), FlowHub (v2.8+), CascadeWMS (v1.9+) via AuroraBridge.",
+      "keywords": ["LogiStar", "FlowHub", "CascadeWMS"]
+    },
+    {
+      "id": "q7",
+      "question": "What equipment purchases can be expensed without pre-approval?",
+      "expected_doc": "aurora_handbook.md",
+      "expected_answer": "Additional equipment up to EUR 600 per year.",
+      "keywords": ["600"]
+    },
+    {
+      "id": "q8",
+      "question": "What did the Q3 report recommend about battery maintenance?",
+      "expected_doc": "atlas7_q3_report.md",
+      "expected_answer": "Review battery replacement forecasting with earlier fleet-level cycle tracking.",
+      "keywords": ["battery", "cycle tracking"]
+    }
+  ]
+}
